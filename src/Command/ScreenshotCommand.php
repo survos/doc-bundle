@@ -4,78 +4,57 @@ declare(strict_types=1);
 
 namespace Survos\DocBundle\Command;
 
-use Playwright\Configuration\PlaywrightConfigBuilder;
-use Playwright\PlaywrightFactory;
+use Survos\DocBundle\Screenshot\LocalServer;
+use Survos\DocBundle\Screenshot\Screenshotter;
 use Symfony\Component\Console\Attribute\Argument;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Attribute\Option;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Style\SymfonyStyle;
-use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\Routing\RouterInterface;
 
-#[AsCommand('doc:screenshot', 'take screenshot')]
-final class ScreenshotCommand
+#[AsCommand('doc:screenshot', 'Screenshot one URL, or a path on this app, with headless Chrome')]
+final readonly class ScreenshotCommand
 {
     public function __construct(
-        private UrlGeneratorInterface $urlGenerator,
+        private Screenshotter $screenshotter,
+        private RouterInterface $router,
+        #[Autowire('%kernel.project_dir%')] private string $projectDir,
     ) {
     }
 
     public function __invoke(
         SymfonyStyle $io,
-        #[Argument] string $url,
-        #[Argument] string $screenshotPath = '',
-        #[Option(description: 'use .wip sites')] bool $dev = false,
-        #[Option(description: 'local directory')] string $dir = 'public/casts/',
-        #[Option(description: 'Browser: chrome (your installed Google Chrome) or chromium (Playwright\'s own download)')] string $channel = 'chrome',
+        #[Argument('An absolute URL, or a path on this app (/admin)')] string $url,
+        #[Argument('File name; the extension picks the format (default: a timestamp.png)')] string $name = '',
+        #[Option('Directory')] string $dir = 'public/screenshots',
+        #[Option('Base URL for a path (default: this checkout\'s Symfony local server, else DEFAULT_URI)')] ?string $base = null,
+        #[Option('Viewport width')] int $width = 1440,
+        #[Option('Viewport height')] int $height = 900,
+        #[Option('Only the viewport, not the whole page')] bool $viewport = false,
+        #[Option('CSS selector to wait for')] ?string $wait = null,
     ): int {
-        if (!$screenshotPath) {
-            $screenshotPath = (new \DateTime('now'))->format('Y-m-d-H-i-s');
+        if (!preg_match('#^https?://#i', $url)) {
+            $context = $this->router->getContext();
+            $base ??= LocalServer::baseUrl($this->projectDir, $context->getScheme().'://'.$context->getHost());
+            $url = rtrim($base, '/').'/'.ltrim($url, '/');
         }
-        if (!is_dir($dir)) {
-            mkdir($dir, 0777, true);
+        $name = '' !== $name ? $name : (new \DateTimeImmutable())->format('Y-m-d-H-i-s');
+        if ('' === pathinfo($name, \PATHINFO_EXTENSION)) {
+            $name .= '.png';
         }
-        $screenshotPath = $dir.$screenshotPath.'.png';
+        $file = rtrim($dir, '/').'/'.$name;
 
-        $io->warning($url);
-
-        if (!class_exists(PlaywrightFactory::class)) {
-            $io->error('Screenshots need playwright-php/playwright: composer require --dev playwright-php/playwright (it drives your installed Google Chrome; --channel=chromium needs vendor/bin/playwright-install chromium)');
-
-            return Command::FAILURE;
-        }
-
-        // Chrome through Playwright: your installed Google Chrome by default (--channel=chromium for Playwright's own
-        // download). The Symfony local proxy is only needed for .wip hosts (it serves their local TLS certificate, hence
-        // ignoreHTTPSErrors); any other URL goes straight out.
-        $config = PlaywrightConfigBuilder::create()->withHeadless(true);
-        if ('chromium' !== $channel) {
-            $config->withChannel($channel);
-        }
-        if (str_ends_with((string) parse_url($url, \PHP_URL_HOST), '.wip')) {
-            $config->withProxy('http://127.0.0.1:7080');
-        }
+        $started = microtime(true);
         try {
-            $playwright = PlaywrightFactory::create($config->build()); // keep it alive: dropping it stops the Node server
-            $browser = $playwright->chromium()->launch();
-            try {
-                $page = $browser->newContext(['ignoreHTTPSErrors' => true, 'viewport' => ['width' => 1500, 'height' => 4000]])->newPage();
-                $page->goto($url);
-                $page->screenshot($screenshotPath);
-            } finally {
-                $browser->close();
-            }
+            $size = $this->screenshotter->capture($url, $file, ['width' => $width, 'height' => $height, 'fullPage' => !$viewport, 'wait' => $wait]);
         } catch (\Throwable $e) {
-            $io->error(sprintf("Could not take the screenshot (browser channel '%s'): %s\nInstall Google Chrome, or use --channel=chromium after: vendor/bin/playwright-install chromium", $channel, $e->getMessage()));
+            $io->error(sprintf("%s: %s\nChrome or Chromium must be installed; set CHROME_PATH if it is not found.", $url, $e->getMessage()));
 
             return Command::FAILURE;
         }
-        $base = '';
-        $link = $screenshotPath;
-        //        $signUpPage = $this->urlGenerator->generate('sign_up');
-        $io->writeln("Screenshot of $url at <href=$base/$link>$screenshotPath</>");
-        $uri = str_replace('public/', '', $screenshotPath);
-        $io->writeln("symfony open:local --path=$uri");
+        $io->writeln(sprintf('%s → <href=file://%s>%s</> (%dx%d, %.1fs)', $url, realpath($file), $file, $size['width'], $size['height'], microtime(true) - $started));
 
         return Command::SUCCESS;
     }

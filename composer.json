@@ -21,7 +21,8 @@
         "nadar/php-composer-reader": "^2.0",
         "survos/kit-bundle": "^2.5",
         "davidbadura/markdown-builder": "^1.1",
-        "symfony/filesystem": "^8.1"
+        "symfony/filesystem": "^8.1",
+        "chrome-php/chrome": "^1.16"
     },
     "require-dev": {
         "phpstan/phpstan": "^2.0",
@@ -29,16 +30,14 @@
         "symfony/framework-bundle": "^8.1",
         "symfony/routing": "^8.1",
         "doctrine/orm": "^3.7",
-        "jawira/doctrine-diagram-bundle": "^2.0",
-        "playwright-php/playwright": "^1.5"
+        "jawira/doctrine-diagram-bundle": "^2.0"
     },
     "suggest": {
         "symfony/workflow": "Required by the doc:workflows command to document registered workflows",
         "symfony/process": "Lets doc:workflows render .svg diagrams via graphviz \"dot\"",
         "survos/state-bundle": "Richer doc:workflows diagrams that honor Survos place/transition metadata",
         "behat/behat": "For running the Behat feature tests (no Symfony 8 compatible release yet)",
-        "friends-of-behat/symfony-extension": "Symfony integration for Behat (requires behat/behat)",
-        "playwright-php/playwright": "Needed by doc:screenshot; drives your installed Google Chrome (needs Node 20+)"
+        "friends-of-behat/symfony-extension": "Symfony integration for Behat (requires behat/behat)"
     },
     "autoload": {
         "psr-4": {

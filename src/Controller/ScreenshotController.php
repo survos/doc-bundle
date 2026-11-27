@@ -4,77 +4,26 @@ declare(strict_types=1);
 
 namespace Survos\DocBundle\Controller;
 
-use App\Tests\PantherTest;
-use PhpParser\Error;
-use PhpParser\ParserFactory;
-use Roave\BetterReflection\BetterReflection;
-use Symfony\Bridge\Twig\Attribute\Template;
-use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\HttpFoundation\JsonResponse;
+use Survos\DocBundle\Screenshot\ScreenshotManifest;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Twig\Environment;
 
-final class ScreenshotController extends AbstractController
+/**
+ * The gallery of what doc:screenshots last took (screenshots.json in survos_doc.screenshot_dir).
+ * Override templates/bundles/SurvosDocBundle/screenshots.html.twig to restyle it.
+ */
+final readonly class ScreenshotController
 {
-    #[Route('/screenshots', name: 'app_screenshots')]
-    #[Template('app/screenshots.html.twig')]
-    public function index(): array
+    public function __construct(private ScreenshotManifest $manifest, private Environment $twig)
     {
-        // The screenshots come from the app's own Panther test; an app without one has none to show.
-        if (!class_exists(PantherTest::class)) {
-            throw $this->createNotFoundException('No App\\Tests\\PantherTest, so there are no screenshots.');
-        }
-        $methods = [];
-        $classInfo = (new BetterReflection())
-            ->reflector()
-            ->reflectClass(PantherTest::class);
-        foreach ($classInfo->getMethods() as $method) {
-            if (!str_starts_with($method->getName(), 'test')) {
-                continue;
-            }
-            $source = explode("\n", $method->getLocatedSource()->getSource());
-            $content = join("\n", array_slice($source, $method->getStartLine() + 1, $method->getEndLine() - $method->getStartLine()));
-            $php = array_slice($source, $method->getStartLine() - 1, $method->getEndLine() - $method->getStartLine());
-            foreach (explode("\n\n", $content) as $statement) {
-                $url = null;
-                if (preg_match("/Screenshot\('(.*?)\'\)/", $statement, $matches)) {
-                    $url = $matches[1];
-                }
-                $methods[$method->getName()][] = [
-                    'content' => $statement,
-                    'url' => $url,
-                ];
-            }
-        }
-
-        return [
-            'methods' => $methods,
-        ];
     }
 
-    /**
-     * the better way is to parse the PHP into an AST, maybe someday.
-     *
-     * @return JsonResponse
-     */
-    private function astWalker()
+    #[Route('/screenshots', name: 'survos_doc_screenshots', methods: ['GET'])]
+    public function __invoke(): Response
     {
-        $parser = (new ParserFactory())->createForHostVersion();
+        $shots = array_map(fn (array $entry): array => $entry + ['src' => $this->manifest->webPath($entry['file'])], $this->manifest->read());
 
-        try {
-            $stmts = $parser->parse($code);
-            // $stmts is an array of statement nodes
-            foreach ($stmts as $stmt) {
-                dump($stmt);
-            }
-        } catch (Error $e) {
-            dd($e);
-            echo 'Parse Error: ', $e->getMessage(), "\n";
-        }
-        dd();
-
-        return $this->json([
-            'message' => 'Welcome to your new controller!',
-            'path' => 'src/Controller/ScreenshotController.php',
-        ]);
+        return new Response($this->twig->render('@SurvosDoc/screenshots.html.twig', ['shots' => $shots]));
     }
 }

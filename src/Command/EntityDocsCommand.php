@@ -14,16 +14,23 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
+use Symfony\Component\Process\Process;
 
 /**
  * One markdown file per entity (fields, relations, and field-bundle metadata —
  * description, group, API/Meili flags — when present) plus an index carrying an
  * inline Mermaid ER diagram of the whole schema, so an agent learns the data
- * model without scanning code.
+ * model without scanning code. With graphviz "dot" installed it also writes
+ * entities.svg, grouped by EntityMeta group, which GitHub opens as a zoomable image.
  */
 #[AsCommand('doc:entities', 'Generate agent-friendly markdown docs (with a Mermaid ER diagram) for the entities')]
 final class EntityDocsCommand
 {
+    private const SVG_FILE = 'entities.svg';
+
+    /** #[Field] flags shown as columns when at least one field sets them. */
+    private const FIELD_FLAGS = ['sortable' => 'Sortable', 'searchable' => 'Searchable', 'filterable' => 'Filterable'];
+
     public function __construct(
         private readonly EntityDocCollector $collector,
         private readonly Filesystem $fs,
@@ -36,6 +43,8 @@ final class EntityDocsCommand
         SymfonyStyle $io,
         #[Option('Output directory, relative to project dir unless absolute')]
         string $outputDir = 'docs/entity',
+        #[Option('Also render entities.svg, one cluster per EntityMeta group (needs graphviz "dot")')]
+        bool $svg = true,
     ): int {
         $entities = $this->collector->collect();
         if ([] === $entities) {
@@ -46,14 +55,15 @@ final class EntityDocsCommand
 
         $dir = Path::makeAbsolute($outputDir, $this->projectDir);
         if ($this->fs->exists($dir)) {
-            $this->fs->remove((new Finder())->files()->in($dir)->depth(0)->name('*.md'));
+            $this->fs->remove((new Finder())->files()->in($dir)->depth(0)->name(['*.md', 'entities.svg']));
         }
 
         $generatedAt = (new \DateTimeImmutable())->format(DATE_ATOM);
         foreach ($entities as $entity) {
             $this->fs->dumpFile($dir.'/'.$entity['short'].'.md', $this->renderEntity($entity, $generatedAt));
         }
-        $this->fs->dumpFile($dir.'/README.md', $this->renderIndex($entities, $generatedAt));
+        $svgWritten = $svg && $this->writeSvg($entities, $dir.'/'.self::SVG_FILE, $io);
+        $this->fs->dumpFile($dir.'/README.md', $this->renderIndex($entities, $generatedAt, $svgWritten));
 
         $io->success(sprintf('%d entity file(s) written to %s', count($entities), $dir));
 
@@ -85,6 +95,9 @@ final class EntityDocsCommand
         if (is_string($entity['group']) && '' !== $entity['group']) {
             $facts[] = 'group '.$md->inlineCode($entity['group']);
         }
+        if (is_string($entity['icon'] ?? null) && '' !== $entity['icon']) {
+            $facts[] = 'icon '.$md->inlineCode($entity['icon']);
+        }
         if ($entity['api']) {
             $facts[] = 'API Platform';
         }
@@ -96,15 +109,41 @@ final class EntityDocsCommand
         }
 
         $md->h2('Fields');
+        $flags = array_filter(
+            self::FIELD_FLAGS,
+            static fn (string $flag): bool => [] !== array_filter(array_column($entity['fields'], $flag)),
+            ARRAY_FILTER_USE_KEY
+        );
+        $showOrder = [] !== array_filter(array_column($entity['fields'], 'order'), static fn ($order): bool => null !== $order);
+        $showDescription = [] !== array_filter(array_column($entity['fields'], 'description'));
+
         $rows = [];
         foreach ($entity['fields'] as $field) {
-            $rows[] = [
+            $row = [
                 $md->inlineCode($field['name']).($field['pk'] ? ' (PK)' : ''),
                 $md->inlineCode($field['type']),
                 $field['nullable'] ? 'yes' : 'no',
             ];
+            foreach (array_keys($flags) as $flag) {
+                $row[] = ($field[$flag] ?? false) ? 'yes' : '';
+            }
+            if ($showOrder) {
+                $row[] = (string) ($field['order'] ?? '');
+            }
+            if ($showDescription) {
+                // A newline or pipe would break the markdown table row.
+                $row[] = str_replace(['|', "\n"], ['\\|', ' '], (string) ($field['description'] ?? ''));
+            }
+            $rows[] = $row;
         }
-        $md->table(['Field', 'Type', 'Nullable'], $rows)->br();
+        $headers = ['Field', 'Type', 'Nullable', ...array_values($flags)];
+        if ($showOrder) {
+            $headers[] = 'Order';
+        }
+        if ($showDescription) {
+            $headers[] = 'Description';
+        }
+        $md->table($headers, $rows)->br();
 
         if ([] !== $entity['relations']) {
             $md->h2('Relations');
@@ -126,27 +165,59 @@ final class EntityDocsCommand
     /**
      * @param list<array<string, mixed>> $entities
      */
-    private function renderIndex(array $entities, string $generatedAt): string
+    private function renderIndex(array $entities, string $generatedAt, bool $svgWritten): string
     {
         $md = new MarkdownBuilder();
         $md->h1('Entities');
         $md->p($md->inlineItalic(sprintf('Generated by `doc:entities` on `%s`. One file per entity.', $generatedAt)));
 
         $md->h2('Schema');
+        if ($svgWritten) {
+            $md->p($md->inlineLink(self::SVG_FILE, 'Entity diagram (SVG, grouped, zoomable)'));
+        }
         $md->code($this->collector->mermaid($entities), 'mermaid');
 
         $md->h2('Entities');
-        $items = [];
-        foreach ($entities as $entity) {
-            $line = $md->inlineLink($entity['short'].'.md', $md->inlineCode($entity['short']));
-            $summary = $entity['description'] ?? $entity['label'];
-            if (is_string($summary) && '' !== $summary) {
-                $line .= ' — '.$summary;
+        foreach ($this->collector->groupByGroup($entities) as $group => $members) {
+            $md->h3($group);
+            $items = [];
+            foreach ($members as $entity) {
+                $line = $md->inlineLink($entity['short'].'.md', $md->inlineCode($entity['short']));
+                $summary = $entity['description'] ?? $entity['label'];
+                if (is_string($summary) && '' !== $summary) {
+                    $line .= ' — '.$summary;
+                }
+                $items[] = $line;
             }
-            $items[] = $line;
+            $md->bulletedList($items);
         }
-        $md->bulletedList($items);
 
         return $md->getMarkdown();
+    }
+
+    /**
+     * @param list<array<string, mixed>> $entities
+     */
+    private function writeSvg(array $entities, string $path, SymfonyStyle $io): bool
+    {
+        if (!class_exists(Process::class)) {
+            $io->note('symfony/process is not installed: no '.self::SVG_FILE.' written.');
+
+            return false;
+        }
+
+        try {
+            $process = new Process(['dot', '-Tsvg']);
+            $process->setInput($this->collector->dot($entities));
+            $process->mustRun();
+        } catch (\Throwable $e) {
+            $io->note('graphviz "dot" failed or is not installed: no '.self::SVG_FILE.' written. '.$e->getMessage());
+
+            return false;
+        }
+
+        $this->fs->dumpFile($path, $process->getOutput());
+
+        return true;
     }
 }

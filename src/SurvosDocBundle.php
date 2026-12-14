@@ -82,11 +82,12 @@ class SurvosDocBundle extends AbstractSurvosBundle implements ConfigurableRoutes
             ->setArgument('$profiler', new Reference('profiler', ContainerInterface::NULL_ON_INVALID_REFERENCE))
             ->addTag('kernel.event_listener', ['event' => 'kernel.request', 'priority' => 1024]);
 
-        // Used by doc:entities / doc:readme. Both the EntityManager and field-bundle's
-        // registry are optional (null when the app has no Doctrine / field-bundle), so
+        // Used by doc:entities / doc:readme. The EntityManager, field-bundle's registry and
+        // PropertyInfo are optional (null when the app lacks them), so
         // the bundle never breaks an app that lacks them.
         $builder->autowire(EntityDocCollector::class)
             ->setArgument('$em', new Reference(EntityManagerInterface::class, ContainerInterface::NULL_ON_INVALID_REFERENCE))
-            ->setArgument('$registry', new Reference(EntityMetaRegistry::class, ContainerInterface::NULL_ON_INVALID_REFERENCE));
+            ->setArgument('$registry', new Reference(EntityMetaRegistry::class, ContainerInterface::NULL_ON_INVALID_REFERENCE))
+            ->setArgument('$descriptions', new Reference('property_info', ContainerInterface::NULL_ON_INVALID_REFERENCE));
     }
 }
